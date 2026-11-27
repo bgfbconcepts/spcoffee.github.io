@@ -1,0 +1,9 @@
+{
+  "name": "SP Coffee POS",
+  "short_name": "SP Coffee",
+  "start_url": "./",
+  "display": "standalone",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }
+  ]
+}
