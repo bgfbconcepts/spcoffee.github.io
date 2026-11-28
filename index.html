@@ -490,7 +490,7 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
     <label>Employee</label>
     <select id="loginEmployee"></select>
     <label>PIN</label>
-    <input type="password" id="loginPin" placeholder="••••" inputmode="numeric" maxlength="8" autocomplete="off">
+    <input type="password" id="loginPin" placeholder="••••" inputmode="numeric" maxlength="8" autocomplete="off" enterkeyhint="go" onkeydown="if(event.key==='Enter'){event.preventDefault();doLogin();}">
     <button class="login-btn" onclick="doLogin()">Sign In</button>
     <p class="login-hint">Default PIN: 1234</p>
   </div>
@@ -956,6 +956,11 @@ window.__fbLoadPromise = (async () => {
     const merged = { ...cache, ...remote };   // remote wins
     localStorage.setItem('sp_cache_v1', JSON.stringify(merged));
     console.log('✅ Cloud data loaded:', Object.keys(remote).length, 'fields');
+    
+    // 👇 ADD THIS LINE:
+    if (typeof renderLoginEmployeeOptions === 'function') {
+      renderLoginEmployeeOptions();
+    }
   } catch (err) {
     console.error('Cloud load failed:', err);
   }
@@ -2710,7 +2715,33 @@ function doLogin() {
     err.classList.add('show');
     document.getElementById('loginPin').value = '';
     return;
+
+// Wait for the page to fully load before attaching the event listener
+document.addEventListener('DOMContentLoaded', () => {
+  const pinInput = document.getElementById('loginPin');
+  
+  if (pinInput) {
+    // 'keydown' is the most reliable event for standard Enter presses
+    pinInput.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault(); // Stops any weird form submission behaviors
+        doLogin();          // Calls your login function
+      }
+    });
+
+    // 'keyup' is a fallback for mobile browsers (iOS/Android) 
+    // where the "Go" or "Done" button behaves differently
+    pinInput.addEventListener('keyup', function(e) {
+      if (e.key === 'Enter' || e.keyCode === 13) {
+        e.preventDefault();
+        doLogin();
+      }
+    });
   }
+});
+  }
+
+
 
   // Clock in if not already clocked in
   const activeEntry = timeEntries.find(t => t.employeeId === empId && !t.clockOut);
@@ -2742,6 +2773,8 @@ function doLogin() {
   notify(`Welcome, ${currentUser.name.split(' ')[0]}!`);
   renderTimeClock();
 }
+
+
 
 function doLogout() {
   if (!currentUser) return;
