@@ -12,7 +12,7 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
   import { getFirestore, doc, getDoc, setDoc, onSnapshot }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-  import { getAuth, signInAnonymously }
+  import { getAuth, signInAnonymously, onAuthStateChanged }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
   const firebaseConfig = {
@@ -27,12 +27,27 @@
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
   const auth = getAuth(app);
-  signInAnonymously(auth).catch(console.error);
 
-  window.__fb = { db, doc, getDoc, setDoc, onSnapshot };
+  // Expose the auth-ready promise so bootApp() can await it before touching Firestore.
+  const authReady = new Promise((resolve, reject) => {
+    const unsub = onAuthStateChanged(auth, user => {
+      if (user) { unsub(); resolve(user); }
+    });
+    signInAnonymously(auth).catch(err => {
+      console.error('❌ Anonymous auth failed', err);
+      unsub();
+      reject(err);
+    });
+  });
+
+  window.__fb = { db, doc, getDoc, setDoc, onSnapshot, auth };
+  window.__fbAuthReady = authReady;
   window.__fbReady = true;
   window.dispatchEvent(new Event('fb-ready'));
-  console.log('✅ Firebase ready');
+
+  authReady
+    .then(u => console.log('✅ Auth ready, uid:', u.uid))
+    .catch(e => console.error('❌ Auth never completed:', e));
 </script>
 
 <style>
@@ -360,7 +375,7 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
     <button class="nav-btn" data-view="timeclock"><span class="icon">⏰</span><span>Time Clock</span></button>
     <button class="nav-btn" data-view="sales"><span class="icon">📊</span><span>Sales History</span></button>
     <button class="nav-btn" data-view="employees"><span class="icon">👥</span><span>Employees</span></button>
-    <div class="sidebar-footer">v2.0 • SP Coffee POS</div>
+    <div class="sidebar-footer">v2.1 • SP Coffee POS</div>
   </div>
 
   <div class="main">
@@ -2288,14 +2303,19 @@ function seedDataLocal() {
   cache[EMPLOYEE_PIN_KEY]  = { e1:'1234' };
   cache[STORAGE.prepCounter] = 1;
   localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
-  // Mirror to individual keys for backwards compatibility
   Object.entries(cache).forEach(([k, v]) => {
     localStorage.setItem(k, JSON.stringify(v));
   });
 }
 
 /* ============================================================
-   BOOT
+   BOOT — THE FIX
+   ------------------------------------------------------------
+   Rules:
+   1. Wait for Firebase module AND anonymous auth.
+   2. If auth fails → DO NOTHING. Never seed, never write.
+   3. If getDoc fails → DO NOTHING. Never seed, never write.
+   4. Only seed when getDoc resolves AND snap.exists() === false.
    ============================================================ */
 async function bootApp() {
   // 1. Wait for Firebase module
@@ -2303,19 +2323,37 @@ async function bootApp() {
     await new Promise(res => window.addEventListener('fb-ready', res, { once: true }));
   }
 
-  const { db, doc, getDoc, setDoc, onSnapshot } = window.__fb;
-  let cloudData = null;
-
-  // 2. Try to read Firestore FIRST — cloud is the source of truth
+  // 2. Wait for anonymous auth to complete
   try {
-    const snap = await getDoc(doc(db, 'pos', 'sp_coffee_v1'));
-    if (snap.exists()) cloudData = snap.data();
-    console.log('☁️ Cloud snapshot:', cloudData ? 'found' : 'empty');
+    await window.__fbAuthReady;
   } catch (e) {
-    console.error('Cloud read failed:', e);
+    console.error('❌ Auth failed — refusing to touch Firestore to protect data.', e);
+    showBootError('Cannot connect to Firebase Auth. Your data is safe. Check network / Firebase rules, then reload.');
+    return;
   }
 
-  // 3. Hydrate from cloud (skip SESSION_KEY — sessions are per-device)
+  const { db, doc, getDoc, setDoc, onSnapshot } = window.__fb;
+
+  // 3. Read Firestore. Distinguish "missing" from "read failed".
+  let cloudData = null;
+  let readOk = false;
+  try {
+    const snap = await getDoc(doc(db, 'pos', 'sp_coffee_v1'));
+    if (snap.exists()) {
+      cloudData = snap.data();
+      readOk = true;
+      console.log('☁️ Cloud document found — hydrating from cloud');
+    } else {
+      readOk = true;
+      console.log('☁️ Cloud document does not exist — will seed');
+    }
+  } catch (e) {
+    console.error('❌ Cloud READ failed — refusing to seed or write.', e);
+    showBootError('Cannot read Firestore. Your data is safe. Check Firestore rules (allow read, write: if request.auth != null), then reload.');
+    return;
+  }
+
+  // 4a. Cloud has data → hydrate (skip SESSION_KEY)
   if (cloudData) {
     const cache = {};
     for (const [k, v] of Object.entries(cloudData)) {
@@ -2324,21 +2362,23 @@ async function bootApp() {
       localStorage.setItem(k, JSON.stringify(v));
     }
     localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
-  } else {
-    // 4. Only seed if cloud is truly empty
-    console.log('☁️ Empty cloud — seeding defaults');
+  }
+
+  // 4b. Cloud genuinely empty → seed + push once
+  if (readOk && !cloudData) {
+    console.log('☁️ Seeding defaults (document truly empty)');
     seedDataLocal();
     try {
       const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
       delete cache[SESSION_KEY];
-      await setDoc(doc(db, 'pos', 'sp_coffee_v1'), cache, { merge: false });
+      await setDoc(doc(db, 'pos', 'sp_coffee_v1'), cache, { merge: true });
       console.log('☁️ Seeds pushed');
     } catch (e) {
-      console.error('Seed push failed:', e);
+      console.error('❌ Seed push failed. Local seeds are still active.', e);
     }
   }
 
-  // 5. Hydrate in-memory state from (now-populated) localStorage
+  // 5. Hydrate in-memory state
   materials    = load(STORAGE.materials, []);
   products     = load(STORAGE.products, []);
   employees    = load(STORAGE.employees, []).map(e => ({ ...e, role: e.role || 'cashier' }));
@@ -2360,7 +2400,7 @@ async function bootApp() {
   }
   currentCategory = currentCategory || categories[0];
 
-  // 6. Restore session (employees are hydrated at this point)
+  // 6. Restore session (per-device only — never hydrated from cloud)
   const saved = load(SESSION_KEY, null);
   if (saved) {
     const emp = employees.find(e => e.id === saved.empId);
@@ -2374,7 +2414,7 @@ async function bootApp() {
     }
   }
 
-  // 7. Live sync (also acts as a safety net for multi-device writes)
+  // 7. Live sync — no initial seed write
   try {
     onSnapshot(doc(db, 'pos', 'sp_coffee_v1'), snap => {
       if (!snap.exists()) return;
@@ -2429,9 +2469,21 @@ async function bootApp() {
   document.querySelector('.app').classList.add('ready');
 }
 
+/* Blocking error banner — shown when we refuse to boot to protect data */
+function showBootError(msg) {
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;inset:0;background:#2c3e50;color:#fff;display:flex;align-items:center;justify-content:center;z-index:99999;padding:24px;text-align:center;font-family:sans-serif;flex-direction:column;gap:16px;';
+  d.innerHTML = `
+    <div style="font-size:42px;">⚠️</div>
+    <div style="font-size:18px;font-weight:700;">SP Coffee POS cannot start</div>
+    <div style="font-size:14px;max-width:420px;line-height:1.5;opacity:.9;">${msg}</div>
+    <button onclick="location.reload()" style="margin-top:16px;padding:12px 24px;border:none;border-radius:8px;background:#27ae60;color:#fff;font-size:15px;font-weight:700;cursor:pointer;">Reload</button>
+  `;
+  document.body.appendChild(d);
+}
+
 bootApp();
 
-/* Enter key in login PIN */
 document.getElementById('loginPin').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); doLogin(); }
 });
