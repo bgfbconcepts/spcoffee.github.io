@@ -404,9 +404,17 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
   .panel { padding:14px; }
   .panel h2 { font-size:16px; }
   
-  .category-sidebar {
-    width: 110px;
+    .category-sidebar {
+    display: flex !important; /* Forces it to show on mobile */
+    width: 90px;              /* Slimmer width for mobile screens */
     padding: 4px 0;
+  }
+  .cat-btn {
+    padding: 8px 6px;
+    font-size: 12px;          /* Slightly smaller text to fit the 90px width */
+    white-space: normal;      /* Allows long category names to wrap to two lines */
+    line-height: 1.2;
+    text-align: center;       /* Centers the text so it looks clean */
   }
   .cat-btn {
     padding: 8px 10px;
@@ -423,8 +431,12 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
   .bottom-nav .nav-btn .icon { font-size:16px; }
   
   .category-sidebar {
-    width: 95px;
-    padding: 3px 0;
+    display: flex !important;
+    width: 75px;              /* Even slimmer */
+  }
+  .cat-btn {
+    padding: 6px 4px;
+    font-size: 11px;
   }
   .cat-btn {
     padding: 7px 8px;
@@ -657,8 +669,11 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
     <button class="nav-btn" data-view="products"><span class="icon">🍽️</span><span>Menu</span></button>
     <button class="nav-btn" data-view="pricing"><span class="icon">💲</span><span>Price</span></button>
     <button class="nav-btn" data-view="sales"><span class="icon">📊</span><span>Sales</span></button>
+    <button class="nav-btn" data-view="timeclock"><span class="icon">⏰</span><span>Clock</span></button>
+    <button class="nav-btn" data-view="employees"><span class="icon">👥</span><span>Staff</span></button>
   </div>
 </div>
+
 
 <button class="floating-cart" id="floatingCart" onclick="openCartDrawer()">
   🛒 Cart <span class="badge-count" id="cartCount">0</span>
