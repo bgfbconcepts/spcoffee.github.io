@@ -8,6 +8,28 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>SP Coffee POS</title>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getFirestore, doc, getDoc, setDoc, onSnapshot }
+    from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyD3AN7o1t_ZS7bGrXnQRXEDiKu8gMonZQc",
+    authDomain: "sp-coffee-pos.firebaseapp.com",
+    projectId: "sp-coffee-pos",
+    storageBucket: "sp-coffee-pos.firebasestorage.app",
+    messagingSenderId: "464223469706",
+    appId: "1:464223469706:web:cba76bb89193921db56d73"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  window.__fb = { db, doc, getDoc, setDoc, onSnapshot };
+  window.__fbReady = true;
+  window.dispatchEvent(new Event('fb-ready'));
+  console.log('✅ Firebase ready');
+</script>
 <style>
 
 .app { display: flex; height: 100vh; height: 100dvh; visibility: hidden; }
@@ -582,9 +604,13 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
     </div>
 
     <div class="view" id="view-timeclock">
-      <div class="panel">
-        <h2>⏰ Time Clock</h2>
-        <div class="clock-box">
+  	<div class="panel">
+  	  <h2>⏰ Time Clock
+     		 <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn clear-all" onclick="requestClearTimeEntries()">🗑️ Clear Entries (Owner)</button>
+      </div>
+    </h2>
+    <div class="clock-box">
           <div>
             <div class="clock-display" id="liveClock">00:00:00</div>
             <div class="clock-status" id="clockStatus">Select employee</div>
@@ -798,7 +824,7 @@ input:focus, select:focus, textarea:focus { outline:none; border-color:#3498db; 
     <p id="confirmClearMessage" style="color:#34495e;font-size:13px;margin-bottom:15px;text-align:center;line-height:1.5;"></p>
     <div class="modal-buttons">
       <button class="modal-btn cancel" onclick="document.getElementById('confirmClearModal').classList.remove('active')">Cancel</button>
-      <button class="modal-btn danger" onclick="executeClear()">Yes, Delete</button>
+      
     </div>
   </div>
 </div>
@@ -836,7 +862,7 @@ const DEFAULT_ROLE_ACCESS = {
 };
 
 const ROLE_ACCESS_KEY = 'sp_roleAccess_v1';
-let roleAccess = load(ROLE_ACCESS_KEY, DEFAULT_ROLE_ACCESS);
+let roleAccess = { ...DEFAULT_ROLE_ACCESS, ...load(ROLE_ACCESS_KEY, {}) };
 
 function canView(viewId) {
   if (!currentUser) return false;
@@ -896,9 +922,73 @@ const STORAGE = {
   prepQueue: 'sp_prepQueue_v1',
   prepCounter: 'sp_prepCounter_v1'
 };
-function load(key, def) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch { return def; } }
-function save(key, val) { localStorage.setItem(key, JSON.stringify(val)); }
+function load(key, def) {
+  try {
+    // First try the new cloud cache
+    const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+    if (cache[key] !== undefined) return cache[key];
 
+    // Fall back to the old per-key storage (so existing data still loads)
+    const old = localStorage.getItem(key);
+    if (old) return JSON.parse(old);
+
+    return def;
+  } catch { return def; }
+}
+
+window.__fbLoadPromise = (async () => {
+  try {
+    // Wait for Firebase module to finish loading
+    if (!window.__fbReady) {
+      await new Promise(res => {
+        window.addEventListener('fb-ready', res, { once: true });
+        setTimeout(res, 3000);   // fallback: don't hang forever
+      });
+    }
+    if (!window.__fb) { console.log('Firebase not available — using local only'); return; }
+
+    const { db, doc, getDoc } = window.__fb;
+    const snap = await getDoc(doc(db, 'pos', 'sp_coffee_v1'));
+    if (!snap.exists()) { console.log('No cloud data yet'); return; }
+
+    const remote = snap.data();
+    const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+    const merged = { ...cache, ...remote };   // remote wins
+    localStorage.setItem('sp_cache_v1', JSON.stringify(merged));
+    console.log('✅ Cloud data loaded:', Object.keys(remote).length, 'fields');
+  } catch (err) {
+    console.error('Cloud load failed:', err);
+  }
+})();
+
+function save(key, val) {
+  // 1. Save locally first (instant — keeps the app fast)
+  localStorage.setItem(key, JSON.stringify(val));
+
+  // 2. Also copy into the cloud cache
+  try {
+    const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+    cache[key] = val;
+    localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
+  } catch {}
+
+  // 3. Push to Firestore in the background
+  pushToFirestore(key, val);
+}
+
+async function pushToFirestore(key, val) {
+  try {
+    if (!window.__fb) return;                     // Firebase not ready yet — skip
+    const { db, doc, setDoc } = window.__fb;
+    await setDoc(
+      doc(db, 'pos', 'sp_coffee_v1'),
+      { [key]: val },
+      { merge: true }                             // merge = don't overwrite other keys
+    );
+  } catch (err) {
+    console.error('Cloud save failed for', key, err);
+  }
+}
 // Function to generate beautiful SVG data URIs for items to act as images
 function svgDataUri(svgString) {
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgString);
@@ -1051,13 +1141,28 @@ function seedData() {
   }
   if (!localStorage.getItem(STORAGE.employees)) {
     save(STORAGE.employees, [
-      { id: 'e1', name: 'Alice Johnson', position: 'Cashier', role: 'cashier', hourlyRate: 100 },
-      { id: 'e2', name: 'Bob Smith',     position: 'Barista', role: 'barista', hourlyRate: 120 },
-      { id: 'e3', name: 'Carol Davis',   position: 'Manager', role: 'manager', hourlyRate: 180 }
-    ]);
+      { id: 'e1', name: 'BGFBCC', position: 'Owner', role: 'owner', hourlyRate: 0 },
+     ]);
   }
+  
   if (!localStorage.getItem(STORAGE.prepCounter)) save(STORAGE.prepCounter, 1);
 }
+
+// ONE-TIME MIGRATION: wipe old users, force BGFBCC as sole owner
+(function migrateToBGFBCC() {
+  const MIGRATION_KEY = 'sp_bgfbcc_migration_v1';
+  if (localStorage.getItem(MIGRATION_KEY)) return;
+
+  localStorage.setItem(STORAGE.employees, JSON.stringify([
+    { id: 'e1', name: 'BGFBCC', position: 'Owner', role: 'owner', hourlyRate: 0 }
+  ]));
+  localStorage.setItem(EMPLOYEE_PIN_KEY, JSON.stringify({ e1: '1234' }));
+
+  // Clear any session pointing to a deleted employee
+  localStorage.removeItem(SESSION_KEY);
+
+  localStorage.setItem(MIGRATION_KEY, '1');
+})();
 seedData();
 
 // Show login screen on startup if no active session
@@ -1085,7 +1190,11 @@ let timeEntries = load(STORAGE.timeEntries, []);
 let recipes = load(STORAGE.recipes, {});
 let categories = load(STORAGE.categories, []);
 let prepQueue = load(STORAGE.prepQueue, []);
-let employeePins = load(EMPLOYEE_PIN_KEY, {}); // { empId: pin }
+let employeePins = load(EMPLOYEE_PIN_KEY, {});
+if (!Object.keys(employeePins).length) {
+  employeePins = { e1: '1234' };
+  save(EMPLOYEE_PIN_KEY, employeePins);
+}
 let currentUser = null;                        // { empId, name, role, loginAt }
 let sessionTimerInterval = null;
 let orders = [];
@@ -1315,10 +1424,12 @@ function renderProducts() {
     
     catProducts.forEach(p => {
       const status = getProductStockStatus(p);
-      const imgHtml = IMAGE_MAP[p.name] 
-        ? `<img src="${IMAGE_MAP[p.name]}" alt="${p.name}">` 
-        : `<div class="product-emoji">${p.emoji}</div>`;
-        
+      const key = p.name.replace(/\s*\((Hot|Cold)\)$/, '').trim();
+     const img = IMAGE_MAP[p.name] || IMAGE_MAP[key];
+     const imgHtml = img
+  ? `<img src="${img}" alt="${p.name}">`
+  : `<div class="product-emoji">${p.emoji}</div>`;
+    
       html += `<div class="product-card ${!status.ok ? 'out-of-stock' : ''}" onclick="${status.ok ? `addToCart('${p.id}')` : ''}">
         <div class="product-icon-wrap">
           ${imgHtml}
@@ -1334,25 +1445,6 @@ function renderProducts() {
   
   grid.innerHTML = html;
 }
-
-// Scroll Spy functionality
-document.getElementById('productsGrid').addEventListener('scroll', () => {
-  const grid = document.getElementById('productsGrid');
-  const headers = grid.querySelectorAll('.category-header');
-  let currentHeader = null;
-  
-  headers.forEach(header => {
-    const rect = header.getBoundingClientRect();
-    if (rect.top <= grid.getBoundingClientRect().top + 20) {
-      currentHeader = header.textContent;
-    }
-  });
-  
-  if (currentHeader && currentHeader !== currentCategory) {
-    currentCategory = currentHeader;
-    renderCategories();
-  }
-});
 
 document.getElementById('searchBar').addEventListener('input', renderProducts);
 
@@ -2138,6 +2230,14 @@ function updatePrice(productId, channel, value) {
   if (!product) return;
   product.prices[channel] = parseFloat(value) || 0;
   save(STORAGE.products, products);
+
+  // If this product is in any open order's cart, refresh its price
+  orders.forEach(o => {
+    const inCart = o.cart.find(c => c.id === productId);
+    if (inCart) inCart.price = product.prices[o.channel];
+  });
+
+  updateCartUI();
   renderProducts();
 }
 function applyMarkup() {
@@ -2194,8 +2294,11 @@ function renderTimeClock() {
 }
 function toggleClock() {
   const empId = document.getElementById('clockEmployee').value;
+  if (!empId) { notify('Select an employee first', true); return; }
+
   const active = timeEntries.find(t => t.employeeId === empId && !t.clockOut);
-  // If already clocked in via login, only allow clock-out
+
+  // Already clocked in → clock out
   if (active) {
     active.clockOut = new Date().toISOString();
     save(STORAGE.timeEntries, timeEntries);
@@ -2203,7 +2306,17 @@ function toggleClock() {
     renderTimeClock();
     return;
   }
-  // ...rest of existing clock-in code...
+
+  // Not clocked in → clock in
+  timeEntries.push({
+    id: 't' + Date.now(),
+    employeeId: empId,
+    clockIn: new Date().toISOString(),
+    clockOut: null
+  });
+  save(STORAGE.timeEntries, timeEntries);
+  notify('Clocked in');
+  renderTimeClock();
 }
 document.getElementById('clockEmployee')?.addEventListener('change', function () {
   const btn = document.getElementById('clockBtn');
@@ -2296,6 +2409,30 @@ function clearAllSales() {
   };
   showPinModal('Clear All Sales', `Enter owner PIN to delete ALL ${sales.length} sales records.`);
 }
+function requestClearTimeEntries() {
+  if (!timeEntries.length) { notify('No time entries to clear', true); return; }
+
+  pendingAction = () => {
+    showClearConfirm(
+      'Clear Time Entries',
+      `Delete ALL <strong>${timeEntries.length}</strong> time entries?<br><br>
+       <span style="color:#e74c3c;font-weight:600;">⚠️ This cannot be undone.</span>`,
+      [{
+        label: 'Delete All',
+        cls: 'danger',
+        action: () => {
+          timeEntries = [];
+          save(STORAGE.timeEntries, timeEntries);
+          document.getElementById('confirmClearModal').classList.remove('active');
+          renderTimeClock();
+          notify('Time entries cleared');
+        }
+      }]
+    );
+  };
+
+  showPinModal('Clear Time Entries', 'Enter owner PIN to clear all time entries.');
+}
 function requireManager() {
   if (!currentUser) { notify('Please log in', true); return false; }
   if (currentUser.role !== 'owner' && currentUser.role !== 'manager') {
@@ -2322,7 +2459,12 @@ function closePinModal() {
 
 function verifyPin() {
   const entered = document.getElementById('pinInput').value;
-  if (entered === OWNER_PIN) {
+
+  // Find the owner employee and use THEIR PIN
+  const ownerEmp = employees.find(e => e.role === 'owner');
+  const validPin = ownerEmp ? (employeePins[ownerEmp.id] || '1234') : '1234';
+
+  if (entered === validPin) {
     if (pendingAction) {
       const action = pendingAction;
       pendingAction = null;
@@ -2337,7 +2479,6 @@ function verifyPin() {
     document.getElementById('pinInput').focus();
   }
 }
-
 document.getElementById('pinInput')?.addEventListener('keydown', function(e) {
   if (e.key === 'Enter') verifyPin();
 });
@@ -2507,10 +2648,31 @@ setInterval(() => {
   }
 }, 5000);
 
-renderCategories();
-renderProducts();
-createOrder('Order 1');
-updatePrepBadge();
+async function bootApp() {
+  // Pull cloud data into the cache before drawing anything
+  await window.__fbLoadPromise;
+
+  // (State was already loaded from cache during script parse,
+  //  but the cache may have just been updated by the cloud pull,
+  //  so reload it here to be safe.)
+  materials   = load(STORAGE.materials,   []);
+  products    = load(STORAGE.products,    []);
+  employees   = load(STORAGE.employees,   []);
+  sales       = load(STORAGE.sales,       []);
+  timeEntries = load(STORAGE.timeEntries, []);
+  recipes     = load(STORAGE.recipes,     {});
+  categories  = load(STORAGE.categories,  []);
+  prepQueue   = load(STORAGE.prepQueue,   []);
+  employeePins = load(EMPLOYEE_PIN_KEY, {});
+
+  renderCategories();
+  renderProducts();
+  createOrder('Order 1');
+  updatePrepBadge();
+  renderLoginEmployeeOptions();
+}
+
+bootApp();
 /* ============================================================
    LOGIN / LOGOUT
    ============================================================ */
@@ -2585,7 +2747,6 @@ function doLogout() {
   if (!currentUser) return;
   if (!confirm('Time out and log out?')) return;
 
-  // Close active time entry
   const activeEntry = timeEntries.find(t => t.employeeId === currentUser.empId && !t.clockOut);
   if (activeEntry) {
     activeEntry.clockOut = new Date().toISOString();
@@ -2593,7 +2754,17 @@ function doLogout() {
   }
 
   currentUser = null;
+  
+  // Remove from the old local storage
   localStorage.removeItem(SESSION_KEY);
+  
+  // ALSO remove from the new cloud cache
+  try {
+    const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+    delete cache[SESSION_KEY];
+    localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
+  } catch(e) {}
+
   clearInterval(sessionTimerInterval);
   document.getElementById('userBar').classList.remove('active');
   showLoginScreen();
@@ -2630,7 +2801,6 @@ function startSessionTimer() {
     }
   }
 })();
-
 </script>
 </body>
 </html>
