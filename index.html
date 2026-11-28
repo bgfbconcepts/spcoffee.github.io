@@ -12,6 +12,23 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
   import { getFirestore, doc, getDoc, setDoc, onSnapshot }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+    // 1. ADD THIS IMPORT
+  import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app-check.js";
+
+  const firebaseConfig = { ... };
+
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  // 2. ADD THIS INITIALIZATION (Use the Site Key from reCAPTCHA)
+  initializeAppCheck(app, {
+    provider: new ReCaptchaV3Provider('YOUR_RECAPTCHA_SITE_KEY'),
+    isTokenAutoRefreshEnabled: true
+  });
+
+  window.__fb = { db, doc, getDoc, setDoc, onSnapshot };
+
+
 
   const firebaseConfig = {
     apiKey: "AIzaSyD3AN7o1t_ZS7bGrXnQRXEDiKu8gMonZQc",
