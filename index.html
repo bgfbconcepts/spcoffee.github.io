@@ -25,6 +25,12 @@
   };
 
   const app = initializeApp(firebaseConfig);
+const appCheck = initializeAppCheck(app, {
+  provider: new ReCaptchaV3Provider('YOUR_RECAPTCHA_V3_SITE_KEY'), // Paste the Site Key from Step 1 here
+  isTokenAutoRefreshEnabled: true
+});
+
+const db = getFirestore(app);
   const db = getFirestore(app);
   const auth = getAuth(app);
 
@@ -2326,7 +2332,13 @@ async function bootApp() {
   // 2. Wait for anonymous auth to complete
   try {
     await window.__fbAuthReady;
-  } catch (e) {
+
+
+  } 
+
+
+
+catch (e) {
     console.error('❌ Auth failed — refusing to touch Firestore to protect data.', e);
     showBootError('Cannot connect to Firebase Auth. Your data is safe. Check network / Firebase rules, then reload.');
     return;
