@@ -889,7 +889,8 @@ function seedData() {
   localStorage.removeItem(SESSION_KEY);
   localStorage.setItem(K, '1');
 })();
-seedData();
+
+
 
 /* ============================================================
    STATE
@@ -2321,29 +2322,66 @@ function startSessionTimer() {
 async function bootApp() {
   try { await window.__fbLoadPromise; } catch(e) {}
 
+  let cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+  const hasCloudData = cache[STORAGE.products] && cache[STORAGE.products].length;
+
+   if (!hasCloudData) {
+    console.log('☁️ No cloud data — seeding defaults and pushing to Firestore');
+    seedDataLocal();                                  // local only (see below)
+    booting = false;                                  // allow pushes
+    // Push all seeded keys to Firestore so other devices get them
+    pushAllToFirestore();
+  } else {
+    console.log('☁️ Cloud data found — using cloud as source of truth');
+    booting = false;                                  // allow normal saves
+    // Ensure local cache reflects cloud (in case of migration)
+    localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
+  }
+
+  materials = load(STORAGE.materials, []);
+  products = load(STORAGE.products, []);
+  employees = load(STORAGE.employees, []).map(e => ({ ...e, role: e.role || 'cashier' }));
+  sales = load(STORAGE.sales, []);
+  timeEntries = load(STORAGE.timeEntries, []);
+  recipes = load(STORAGE.recipes, {});
+  categories = load(STORAGE.categories, []);
+  prepQueue = load(STORAGE.prepQueue, []);
+  employeePins = load(EMPLOYEE_PIN_KEY, {});
+  if (!Object.keys(employeePins).length) {
+    employeePins = { e1: '1234' };
+    save(EMPLOYEE_PIN_KEY, employeePins);
+  }
+
+  if (!categories.length) {
+    categories = ['Bowls','Pastas','Sides & Starters','Fries','Coffee','Specialty Espresso','Cold Brew','Iced Shaken','Frappe','Non-Coffee Latte'];
+    save(STORAGE.categories, categories);
+  }
+  currentCategory = currentCategory || categories[0];
+
   if (window.__fb) {
     const { db, doc, onSnapshot } = window.__fb;
     try {
       onSnapshot(doc(db, 'pos', 'sp_coffee_v1'), snap => {
         if (!snap.exists()) return;
         const remote = snap.data();
-        const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
-        let hasChanges = false;
+        const current = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+        let changed = false;
         for (const [k, v] of Object.entries(remote)) {
           if (k === SESSION_KEY) continue;
-          if (JSON.stringify(cache[k]) !== JSON.stringify(v)) { cache[k] = v; hasChanges = true; }
+          if (JSON.stringify(current[k]) !== JSON.stringify(v)) { current[k] = v; changed = true; }
         }
-        if (!hasChanges) return;
-        localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
-        employees = cache[STORAGE.employees] || employees;
-        products = cache[STORAGE.products] || products;
-        materials = cache[STORAGE.materials] || materials;
-        sales = cache[STORAGE.sales] || sales;
-        timeEntries = cache[STORAGE.timeEntries] || timeEntries;
-        recipes = cache[STORAGE.recipes] || recipes;
-        categories = cache[STORAGE.categories] || categories;
-        prepQueue = cache[STORAGE.prepQueue] || prepQueue;
-        employeePins = cache[EMPLOYEE_PIN_KEY] || employeePins;
+        if (!changed) return;
+        localStorage.setItem('sp_cache_v1', JSON.stringify(current));
+        // update in-memory state
+        employees    = current[STORAGE.employees]    || employees;
+        products     = current[STORAGE.products]     || products;
+        materials    = current[STORAGE.materials]    || materials;
+        sales        = current[STORAGE.sales]        || sales;
+        timeEntries  = current[STORAGE.timeEntries]  || timeEntries;
+        recipes      = current[STORAGE.recipes]      || recipes;
+        categories   = current[STORAGE.categories]   || categories;
+        prepQueue    = current[STORAGE.prepQueue]    || prepQueue;
+        employeePins = current[EMPLOYEE_PIN_KEY]     || employeePins;
         renderLoginEmployeeOptions();
         renderProducts();
         if (document.getElementById('view-prep').classList.contains('active')) renderPrepView();
@@ -2354,26 +2392,126 @@ async function bootApp() {
     } catch(e) { console.warn('Live sync unavailable', e); }
   }
 
-  materials = load(STORAGE.materials, materials);
-  products = load(STORAGE.products, products);
-  employees = load(STORAGE.employees, employees).map(e => ({ ...e, role: e.role || 'cashier' }));
-  sales = load(STORAGE.sales, sales);
-  timeEntries = load(STORAGE.timeEntries, timeEntries);
-  recipes = load(STORAGE.recipes, recipes);
-  categories = load(STORAGE.categories, categories);
-  prepQueue = load(STORAGE.prepQueue, prepQueue);
-  employeePins = load(EMPLOYEE_PIN_KEY, employeePins);
-  if (!categories.length) categories = ['Bowls','Pastas','Sides & Starters','Fries','Coffee','Specialty Espresso','Cold Brew','Iced Shaken','Frappe','Non-Coffee Latte'];
-  currentCategory = currentCategory || categories[0];
-
   renderCategories();
   renderProducts();
   if (!orders.length) createOrder('Order 1');
   updatePrepBadge();
   renderLoginEmployeeOptions();
-
   if (!currentUser) showLoginScreen();
   document.querySelector('.app').classList.add('ready');
+}
+
+function seedDataLocal() {
+  if (!localStorage.getItem(STORAGE.materials) && !localStorage.getItem('sp_cache_v1')) {
+    // Set defaults directly in cache (single source of truth)
+  }
+  const cache = {};
+  cache[STORAGE.materials] = [
+    { id:'m1', name:'Coffee Beans', unit:'g', qty:5000, lowStock:1000, cost:1.20 },
+    { id:'m2', name:'Milk', unit:'ml', qty:10000, lowStock:2000, cost:0.08 },
+    { id:'m3', name:'Flour', unit:'g', qty:8000, lowStock:1500, cost:0.06 },
+    { id:'m4', name:'Sugar', unit:'g', qty:4000, lowStock:800, cost:0.08 },
+    { id:'m5', name:'Butter', unit:'g', qty:2000, lowStock:400, cost:0.55 },
+    { id:'m6', name:'Chocolate', unit:'g', qty:1500, lowStock:300, cost:0.90 },
+    { id:'m7', name:'Cups (12oz)', unit:'pcs', qty:500, lowStock:100, cost:5.00 },
+    { id:'m8', name:'Lids', unit:'pcs', qty:500, lowStock:100, cost:2.50 },
+    { id:'m9', name:'Bread', unit:'pcs', qty:30, lowStock:10, cost:45.00 },
+    { id:'m10', name:'Cheese', unit:'g', qty:1500, lowStock:300, cost:0.95 }
+  ];
+  cache[STORAGE.categories] = ['Bowls','Pastas','Sides & Starters','Fries','Coffee','Specialty Espresso','Cold Brew','Iced Shaken','Frappe','Non-Coffee Latte'];
+  cache[STORAGE.products] = [
+    ['p1','Tapa',189,226.8,236.25,'🥩','Bowls'],
+    ['p2','Hungarian',169,202.8,211.25,'🌭','Bowls'],
+    ['p3','Chicken Filet',169,202.8,211.25,'🍗','Bowls'],
+    ['p4','Tocino',159,190.8,198.75,'🥓','Bowls'],
+    ['p5','Shanghai',139,166.8,173.75,'🌯','Bowls'],
+    ['p6','Creamy Carbonara',189,226.8,236.25,'🍝','Pastas'],
+    ['p7','Creamy Chicken Pesto',189,226.8,236.25,'🍝','Pastas'],
+    ['p8','Meatballs',189,226.8,236.25,'🍝','Pastas'],
+    ['p9','Nachos',199,238.8,248.75,'🌮','Sides & Starters'],
+    ['p10','Ham & Cheese Sandwich',149,178.8,186.25,'🥪','Sides & Starters'],
+    ['p11','Cheesy Chicken BBQ Fries',199,238.8,248.75,'🍟','Sides & Starters'],
+    ['p12','Cheesy Chicken Sour Cream Fries',199,238.8,248.75,'🍟','Sides & Starters'],
+    ['p13','Fries - Cheese',119,142.8,148.75,'🍟','Fries'],
+    ['p14','Fries - Sour Cream',119,142.8,148.75,'🍟','Fries'],
+    ['p15','Fries - Barbeque',119,142.8,148.75,'🍟','Fries'],
+    ['p16','Fries - Truffles',129,154.8,161.25,'🍟','Fries'],
+    ['p17','Espresso (Hot)',40,48,50,'☕','Coffee'],
+    ['p18','Americano (Hot)',80,96,100,'☕','Coffee'],
+    ['p19','Americano (Cold)',80,96,100,'🧊','Coffee'],
+    ['p20','Cortado',110,132,137.5,'☕','Coffee'],
+    ['p21','Flat White',120,144,150,'☕','Coffee'],
+    ['p22','Latte (Hot)',120,144,150,'☕','Coffee'],
+    ['p23','Latte (Cold)',120,144,150,'🧊','Coffee'],
+    ['p24','Cappuccino (Hot)',120,144,150,'☕','Coffee'],
+    ['p25','Cappuccino (Cold)',120,144,150,'🧊','Coffee'],
+    ['p26','Mocha (Hot)',140,168,175,'☕','Coffee'],
+    ['p27','Mocha (Cold)',140,168,175,'🧊','Coffee'],
+    ['p28','White Mocha (Hot)',140,168,175,'☕','Coffee'],
+    ['p29','White Mocha (Cold)',140,168,175,'🧊','Coffee'],
+    ['p30','Caramel Macchiato (Hot)',140,168,175,'☕','Coffee'],
+    ['p31','Caramel Macchiato (Cold)',140,168,175,'🧊','Coffee'],
+    ['p32','Spanish Latte (Hot)',140,168,175,'☕','Specialty Espresso'],
+    ['p33','Spanish Latte (Cold)',150,180,187.5,'🧊','Specialty Espresso'],
+    ['p34','Biscoff Latte (Hot)',140,168,175,'☕','Specialty Espresso'],
+    ['p35','Biscoff Latte (Cold)',150,180,187.5,'🧊','Specialty Espresso'],
+    ['p36','Honey Vanilla (Hot)',140,168,175,'☕','Specialty Espresso'],
+    ['p37','Honey Vanilla (Cold)',150,180,187.5,'🧊','Specialty Espresso'],
+    ['p38','Dirty Matcha (Hot)',140,168,175,'☕','Specialty Espresso'],
+    ['p39','Dirty Matcha (Cold)',150,180,187.5,'🧊','Specialty Espresso'],
+    ['p40','Salted Caramel',130,156,162.5,'☕','Cold Brew'],
+    ['p41','Vanilla Cinnamon',130,156,162.5,'☕','Cold Brew'],
+    ['p42','Almond',150,180,187.5,'🧋','Iced Shaken'],
+    ['p43','Caramel',150,180,187.5,'🧋','Iced Shaken'],
+    ['p44','Hazelnut',150,180,187.5,'🧋','Iced Shaken'],
+    ['p45','Red Velvet',150,180,187.5,'🥤','Frappe'],
+    ['p46','Java Chip',150,180,187.5,'🥤','Frappe'],
+    ['p47','Biscoff (Frappe)',150,180,187.5,'🥤','Frappe'],
+    ['p48','Choco Chips',150,180,187.5,'🥤','Frappe'],
+    ['p49','White Choco Chips',150,180,187.5,'🥤','Frappe'],
+    ['p50','Strawberry',150,180,187.5,'🍓','Frappe'],
+    ['p51','Matcha (Frappe)',150,180,187.5,'🥤','Frappe'],
+    ['p52','Strawberry Matcha (Frappe)',150,180,187.5,'🥤','Frappe'],
+    ['p53','Mango',150,180,187.5,'🥭','Frappe'],
+    ['p54','Ube',150,180,187.5,'🟣','Frappe'],
+    ['p55','Biscoff (Frappe Non-Coffee)',150,180,187.5,'🥤','Frappe'],
+    ['p56','Bellagio Chocolate (Hot)',140,168,175,'🍫','Non-Coffee Latte'],
+    ['p57','Bellagio Chocolate (Cold)',150,180,187.5,'🧊','Non-Coffee Latte'],
+    ['p58','Matcha Latte (Hot)',140,168,175,'🍵','Non-Coffee Latte'],
+    ['p59','Matcha Latte (Cold)',150,180,187.5,'🧊','Non-Coffee Latte'],
+    ['p60','Strawberry Matcha',150,180,187.5,'🍓','Non-Coffee Latte'],
+    ['p61','CC Pistachio',150,180,187.5,'🥤','Non-Coffee Latte'],
+    ['p62','CC Strawberry',150,180,187.5,'🥤','Non-Coffee Latte'],
+    ['p63','CC Ube',150,180,187.5,'🥤','Non-Coffee Latte']
+  ].map(([id,name,d,g,p,emoji,cat]) => ({
+    id, name, emoji, category: cat, recipeId: null,
+    prices: { dinein:d, grab:g, panda:p }
+  }));
+  cache[STORAGE.recipes] = {
+    r1: { name:'Espresso Base', ingredients:[{materialId:'m1',qty:18},{materialId:'m7',qty:1},{materialId:'m8',qty:1}] },
+    r2: { name:'Milk Beverage', ingredients:[{materialId:'m2',qty:200},{materialId:'m7',qty:1},{materialId:'m8',qty:1}] },
+    r3: { name:'Food Base', ingredients:[{materialId:'m3',qty:100}] }
+  };
+  cache[STORAGE.employees] = [{ id:'e1', name:'BGFBCC', position:'Owner', role:'owner', hourlyRate:0 }];
+  cache[EMPLOYEE_PIN_KEY] = { e1: '1234' };
+  cache[STORAGE.prepCounter] = 1;
+  localStorage.setItem('sp_cache_v1', JSON.stringify(cache));
+  // also mirror to old keys for compatibility
+  Object.entries(cache).forEach(([k, v]) => {
+    if (!localStorage.getItem(k)) localStorage.setItem(k, JSON.stringify(v));
+  });
+}
+
+async function pushAllToFirestore() {
+  if (!window.__fb) return;
+  const { db, doc, setDoc } = window.__fb;
+  const cache = JSON.parse(localStorage.getItem('sp_cache_v1') || '{}');
+  try {
+    await setDoc(doc(db, 'pos', 'sp_coffee_v1'), cache, { merge: true });
+    console.log('☁️ Seeded defaults pushed to Firestore');
+  } catch (e) {
+    console.error('Failed to push seeds:', e);
+  }
 }
 
 bootApp();
